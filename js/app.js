@@ -10,6 +10,7 @@
   const PR = window.DDPresets;
   const LANG = 'English';
   const DRIVER_VERSION = '1.0.0'; // version of this web driver UI
+  const DRIVER_REPO = 'https://github.com/delirxgod/DrunkControl';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1188,7 +1189,7 @@
   // Top of the track = shallow, bottom = deep, so the stem grows down like a pressed key.
   function apCard(min, max) {
     return `<div class="sl ap-card">
-        <img class="ap-img" src="assets/switch.png" alt="" draggable="false">
+        <img class="ap-img" src="assets/switch.webp" alt="" draggable="false">
         <h2 class="ap-title">Actuation</h2>
         <div class="slider vslider off" style="--p:0" title="Where the key registers">
           <input id="s-ap" type="range" min="${min}" max="${max}" step="0.1" value="${min}" disabled aria-label="Actuation point, mm">
@@ -1790,20 +1791,22 @@
     'DrunkdeerUpdaterV2.2.3.zip', 'DrunkdeerUpdaterV2.2.1.zip', 'DrunkdeerUpdaterV2.2.0.zip', 'DrunkdeerUpdaterV2.1.5.zip',
     'DrunkdeerUpdaterV1.4.9_0513.zip', 'DrunkdeerUpdaterV1.4.9.zip', 'drunkdeerUpgradev1.2_20240802.zip',
     'drunkdeer_A75_Pro_us_v0004_20240511.zip', 'drunkdeer_A75_us_v0017_20240511.zip'].map((name) => ({ name, size: 0 }));
-  // v1.2 is the most stable updater: newer builds have bugs (e.g. with Last Win on, the Z key lights up white).
-  const FW_STABLE = 'drunkdeerUpgradev1.2_20240802.zip';
-  const FW_STABLE_NOTE = 'Most stable, no known bugs. Newer builds have issues — e.g. with Last Win on, the Z key starts glowing white.';
   const fwState = { files: null, status: 'idle' };
   const fwUrl = (name) => `https://github.com/${FW_REPO}/raw/${FW_BRANCH}/${encodeURIComponent(name)}`;
   const fwDate = (d) => (d ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '');
   const verKey = (v) => v.split('.').map((n) => n.padStart(4, '0')).join('.');
+  // Updater v2.3.4+ flashes firmware for DrunkDeer's new official driver and the new "Kun" switches;
+  // after it the keyboard no longer works with DrunkControl.
+  const FW_BREAKS = '2.3.4';
+  const FW_BREAKS_NOTE = `Updater v${FW_BREAKS} is made for DrunkDeer’s new official driver and the new “Kun” switches. After flashing it, DrunkControl stops working with the keyboard.`;
+  const fwBreaks = (f) => f && f.kind === 'updater' && f.ver && verKey(f.ver) >= verKey(FW_BREAKS);
 
   // "DrunkdeerUpdaterV2.3.4.zip" → updater; "drunkdeer_A75_Pro_us_v0004_20240511.zip" → model firmware.
   function parseFw(f) {
     let m = f.name.match(/^DrunkdeerUpdaterV(\d+(?:\.\d+)*)(?:_(\d{4}))?\.zip$/i);
-    if (m) return { ...f, kind: 'updater', title: `Updater v${m[1]}`, note: m[2] ? `build ${m[2].slice(0, 2)}-${m[2].slice(2)}` : '', sort: verKey(m[1]) + (m[2] || '') };
+    if (m) return { ...f, kind: 'updater', ver: m[1], title: `Updater v${m[1]}`, note: m[2] ?`build ${m[2].slice(0, 2)}-${m[2].slice(2)}` : '', sort: verKey(m[1]) + (m[2] || '') };
     m = f.name.match(/^drunkdeerUpgradev(\d+(?:\.\d+)*)_(\d{8})\.zip$/i);
-    if (m) return { ...f, kind: 'updater', title: `Updater v${m[1]}`, note: fwDate(m[2]), sort: verKey(m[1]) + m[2] };
+    if (m) return { ...f, kind: 'updater', ver: m[1], title: `Updater v${m[1]}`, note: fwDate(m[2]), sort: verKey(m[1]) + m[2] };
     m = f.name.match(/^drunkdeer_(.+?)_([a-z]{2})_v(\d+)_(\d{8})\.zip$/i);
     if (m) {
       const model = m[1].replace(/_/g, ' ');
@@ -1833,23 +1836,20 @@
   function fwListHTML() {
     if (!fwState.files) return '<p class="fw-empty">Loading versions from GitHub…</p>';
     const all = fwState.files.map(parseFw);
-    const mine = (f) => f.kind === 'model' && f.model.toLowerCase() === S.model.name.toLowerCase();
     const byNewest = (a, b) => (a.sort < b.sort ? 1 : a.sort > b.sort ? -1 : 0);
+    // Model-specific firmware files are deliberately left out: the updater covers all models.
     const groups = [
       ['Updater (all models)', all.filter((f) => f.kind === 'updater').sort(byNewest)],
-      ['Model-specific firmware', all.filter((f) => f.kind === 'model').sort((a, b) => (mine(b) - mine(a)) || byNewest(a, b))],
       ['Other files', all.filter((f) => f.kind === 'other')],
     ].filter(([, list]) => list.length);
     const item = (f, i) => {
-      const other = f.kind === 'model' && !mine(f);
-      const badge = f.name === FW_STABLE ? '<span class="badge ok">Most stable · recommended</span>'
-        : i === 0 && f.kind === 'updater' ? '<span class="badge warn">Latest · may have bugs</span>'
-        : mine(f) ? `<span class="badge ok">Your ${esc(S.model.name)}</span>` : other ? `<span class="badge warn">${esc(f.model)} only</span>` : '';
+      const badge = fwBreaks(f) ? '<span class="badge warn">Breaks DrunkControl</span>'
+        : i === 0 && f.kind === 'updater' ? '<span class="badge">Latest</span>' : '';
       const meta = [f.note, f.size ? (f.size / 1048576).toFixed(1) + ' MB' : ''].filter(Boolean).join(' · ');
-      const small = f.name === FW_STABLE ? [meta, FW_STABLE_NOTE].filter(Boolean).join(' · ') : meta || f.name;
-      return `<li class="fw-item${other ? ' other' : ''}${f.name === FW_STABLE ? ' stable' : ''}">
+      const small = fwBreaks(f) ? [meta, 'For the new official driver and “Kun” switches — DrunkControl stops working after it.'].filter(Boolean).join(' · ') : meta || f.name;
+      return `<li class="fw-item">
           <span class="fw-name"><b>${esc(f.title)}</b>${badge}<small>${esc(small)}</small></span>
-          <a class="btn" href="${fwUrl(f.name)}" target="_blank" rel="noopener" title="${esc(f.name)}" ${other ? `data-fw-other="${esc(f.model)}"` : ''}><span class="ico ico-download" aria-hidden="true"></span>Download</a>
+          <a class="btn" href="${fwUrl(f.name)}" target="_blank" rel="noopener" title="${esc(f.name)}"><span class="ico ico-download" aria-hidden="true"></span>Download</a>
         </li>`;
     };
     return groups.map(([t, list]) => `<p class="section-label">${t}</p><ul class="fw-list">${list.map(item).join('')}</ul>`).join('')
@@ -1872,7 +1872,7 @@
     }
     if (box()) box().innerHTML = fwListHTML();
     const up = latestUpdater(), link = $('#fw-latest');
-    if (up && link) { link.href = fwUrl(up.name); link.title = up.name; $('#fw-latest-ver').textContent = up.title; }
+    if (up && link) { link.href = fwUrl(up.name); link.title = up.name; $('#fw-latest-ver').textContent = up.title; $('#fw-latest-warn').hidden = !fwBreaks(up); }
   }
 
   // ---------------------------------------------------------------- settings modal (ATK Hub style)
@@ -1911,15 +1911,16 @@
           <button class="btn danger" type="button" data-act="leave">${S.demo ? 'Exit demo' : 'Disconnect'}</button></div>`,
       firmware: `<h3>Firmware</h3>
         <div class="row"><span class="lbl">Installed version<small>Custom per-key lighting needs a recent firmware.</small></span><b>${esc(fw)}</b></div>
-        <div class="row"><span class="lbl">Recommended: Updater v1.2 <span class="badge ok">Most stable</span><small>${esc(FW_STABLE_NOTE)}</small></span>
-          <a class="btn primary" href="${fwUrl(FW_STABLE)}" target="_blank" rel="noopener" title="${esc(FW_STABLE)}"><span class="ico ico-download" aria-hidden="true"></span>Download</a></div>
-        <div class="row"><span class="lbl">Latest updater<small><span id="fw-latest-ver">${esc(latestUpdater().title)}</span> · DrunkDeer’s Windows flashing tool. Newer, but less stable than v1.2.</small></span>
+        <div class="row"><span class="lbl">Latest updater<small><span id="fw-latest-ver">${esc(latestUpdater().title)}</span> · DrunkDeer’s Windows flashing tool.</small>
+            <span id="fw-latest-warn" class="badge warn" ${fwBreaks(latestUpdater()) ? '' : 'hidden'}>Breaks DrunkControl</span></span>
           <a id="fw-latest" class="btn" href="${fwUrl(latestUpdater().name)}" target="_blank" rel="noopener" title="${esc(latestUpdater().name)}"><span class="ico ico-download" aria-hidden="true"></span>Download</a></div>
+        <p class="fw-note">Don’t update the firmware if your keyboard works fine. Flash a new version only if you’re having problems.</p>
+        <p class="fw-note">${esc(FW_BREAKS_NOTE)}</p>
         <div class="row"><span class="lbl">User manual<small>Key combinations and hardware reset.</small></span>
           <a class="btn" href="${MANUAL_URL}" target="_blank" rel="noopener">Open</a></div>
         <div class="row fw-head"><span class="lbl">Older versions
             <small>Unofficial source · archive collected by <a href="https://github.com/${FW_AUTHOR}" target="_blank" rel="noopener">${FW_AUTHOR}</a> on GitHub.
-            Use the version made for your keyboard.</small></span>
+</small></span>
           <span class="fw-actions">
             <button class="btn icon" type="button" data-act="fw-refresh" aria-label="Refresh list" title="Refresh list">↻</button>
             <a class="btn" href="https://github.com/${FW_REPO}" target="_blank" rel="noopener">Open repository</a>
@@ -1934,6 +1935,8 @@
           <input id="pref-author" class="input" type="text" maxlength="24" placeholder="Anonymous" value="${esc(S.prefs.author)}" aria-label="Nickname"></div>`,
       about: `<h3>About</h3>
         <p>Unofficial driver for first-gen DrunkDeer keyboards (A75, A75 Pro, G65, G60, G75). Profiles, colours and remaps are stored in this browser and sent to the keyboard over WebHID.</p>
+        <div class="row"><span class="lbl">DrunkControl v${esc(DRIVER_VERSION)}<small>Source code on <a href="${DRIVER_REPO}" target="_blank" rel="noopener">GitHub</a>.</small></span>
+          <a class="btn" href="${DRIVER_REPO}" target="_blank" rel="noopener">Open repository</a></div>
         <div class="row"><span class="lbl">Preset library<small>${lib}</small></span>
           <button class="btn" type="button" data-act="lib-refresh">Refresh</button></div>
         <p>Not affiliated with DrunkDeer. Use at your own risk.</p>`,
@@ -2189,8 +2192,6 @@
     const sheet = $('#settings');
     sheet.addEventListener('click', (e) => {
       if (e.target === sheet) { sheet.close(); return; }
-      const fwOther = e.target.closest('a[data-fw-other]');
-      if (fwOther && !confirm(`This firmware is for the DrunkDeer ${fwOther.dataset.fwOther}, but your keyboard is a ${S.model.name}. Flashing the wrong firmware can break the keyboard. Download anyway?`)) { e.preventDefault(); return; }
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.close !== undefined) sheet.close();

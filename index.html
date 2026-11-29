@@ -7,10 +7,9 @@
   <meta name="description" content="Unofficial WebHID driver for DrunkDeer first-gen keyboards (A75, A75 Pro, G65, G60, G75) with shareable presets.">
   <meta name="theme-color" content="#181a20">
   <link rel="icon" href="assets/keyboard-small.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+  <!-- ?v= busts the browser cache (see vercel.json): bump it with every release that changes css/ or js/. -->
+  <link rel="preload" href="assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css?v=1.0.0">
   
   <!-- Vercel Web Analytics -->
   <script>
@@ -138,9 +137,9 @@
   <input id="file-import" type="file" accept=".json,application/json" hidden>
   <div id="toasts" class="toasts" role="status"></div>
 
-  <script src="lib/mini.js"></script>
-  <script src="js/layouts.js"></script>
-  <script src="js/presets.js"></script>
-  <script src="js/app.js"></script>
+  <script src="lib/mini.js?v=1.0.0"></script>
+  <script src="js/layouts.js?v=1.0.0"></script>
+  <script src="js/presets.js?v=1.0.0"></script>
+  <script src="js/app.js?v=1.0.0"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ const port = Number(process.argv[2]) || 8090;
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon',
+  '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 };
 
 // Minimal shim of the Vercel req/res helpers used by the API handler.
@@ -22,8 +23,8 @@ function vercelRes(res) {
 
 // Same security headers as vercel.json (keep them in sync).
 const CSP = [
-  "default-src 'self'", "script-src 'self' 'unsafe-inline' https://cdn.vercel-insights.com", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src https://fonts.gstatic.com", "img-src 'self' data:", "connect-src 'self' https://api.github.com https://vitals.vercel-insights.com",
+  "default-src 'self'", "script-src 'self' 'unsafe-inline' https://cdn.vercel-insights.com", "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'", "img-src 'self' data:", "connect-src 'self' https://api.github.com https://vitals.vercel-insights.com",
   "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
 const SECURITY = {
