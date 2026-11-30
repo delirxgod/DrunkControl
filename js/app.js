@@ -9,12 +9,16 @@
   const { MODELS, DEMO_CODES } = window.DDLayouts;
   const PR = window.DDPresets;
   const LANG = 'English';
-  const DRIVER_VERSION = '1.0.0'; // version of this web driver UI
+  const DRIVER_VERSION = '1.1.0'; // version of this web driver UI
   const DRIVER_REPO = 'https://github.com/delirxgod/DrunkControl';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fmt = (v) => (Math.round(Number(v || 0) * 10) / 10).toFixed(1);
+  // 0.1 mm values show one decimal, 0.01 mm values (high-precision firmware) show two.
+  const fmt = (v) => {
+    const r = Math.round(Number(v || 0) * 100) / 100;
+    return Math.abs(r * 10 - Math.round(r * 10)) < 1e-6 ? r.toFixed(1) : r.toFixed(2);
+  };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const ls = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -277,21 +281,19 @@
 
   // ---------------------------------------------------------------- demo transport
   // Same surface the profile/colour/remap classes expect from keyboardComm, without hardware.
-  // Every model mini.js fully supports (K82 has no lighting/remap classes, so it isn't offered).
+  // One entry per model; regional layouts (A75 ISO UK/FR/DE, G75 JP) are left out of the demo.
+  // K82 has no lighting/remap classes, so it isn't offered.
   const DEMO_MODELS = {
     750: () => [profileA75Pro, colourA75Pro, keyProfileA75Pro],
     75: () => [profileA75, colourA75, keyProfileA75],
-    751: () => [profileA75UK, colourA75UK, keyProfileA75UK],
-    752: () => [profileA75FR, colourA75FR, keyProfileA75FR],
-    753: () => [profileA75DE, colourA75DE, keyProfileA75DE],
     754: () => [profileG75, colourG75, keyProfileG75],
-    755: () => [profileG75JP, colourG75JP, keyProfileG75JP],
     65: () => [profileG65, colourG65, keyProfileG65],
     650: () => [profileG65lite, colourG65lite, keyProfileG65lite],
     60: () => [profileG60, colourG60, keyProfileG60],
   };
-  const demoType = (t) => (DEMO_MODELS[t] ? Number(t) : 750);
-  const demoOptions = (cur) => [750, 75, 751, 752, 753, 754, 755, 65, 650, 60]
+  const DEMO_BASE = { 751: 75, 752: 75, 753: 75, 755: 754 }; // a saved regional choice opens its base model
+  const demoType = (t) => { t = DEMO_BASE[t] || Number(t); return DEMO_MODELS[t] ? t : 750; };
+  const demoOptions = (cur) => [750, 75, 754, 65, 650, 60]
     .map((t) => `<option value="${t}" ${t === cur ? 'selected' : ''}>${esc(MODELS[t].name)}</option>`).join('');
 
   class DemoComm {
@@ -889,11 +891,11 @@
   }
 
   // ---------------------------------------------------------------- slider component
-  function sliderHTML(id, { min, max, step, value, disabled, lock }) {
+  function sliderHTML(id, { min, max, step, value, disabled }) {
     const p = clamp((value - min) / (max - min), 0, 1);
-    return `<div class="slider${disabled ? ' off' : ''}" style="--p:${p}${lock ? ';--lk:1' : ''}">
+    return `<div class="slider${disabled ? ' off' : ''}" style="--p:${p}">
       <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" ${disabled ? 'disabled' : ''}>
-      <span class="track"></span>${lock ? '<span class="lock" aria-hidden="true"></span>' : ''}<span class="fill"></span>${ticksHTML(min, max, step)}<span class="thumb"></span>
+      <span class="track"></span><span class="fill"></span>${ticksHTML(min, max, step)}<span class="thumb"></span>
     </div>`;
   }
   // Minimal ruler under the track: a tick per unit step (0.1 mm or 1), taller every 0.5 mm / whole number.
@@ -970,52 +972,39 @@
   }
 
   // ---- Performance
-  // Rapid Trigger works in the travel left below the actuation point, so its range shrinks as
-  // actuation goes deeper (4.0 mm switch: actuation 3.0 → at most 1.0 mm of RT).
-  const TRAVEL = 4.0, RT_MIN = 0.1, RT_MAX = 3.6, RT_WARN = 0.1;
-  const rtRoom = (ap) => clamp(Math.round((TRAVEL - ap) * 10) / 10, RT_MIN, RT_MAX);
-  // Tightest RT room among the selected keys (they can have different actuation points).
-  function rtLimit(pf, sel) {
-    return sel.length ? Math.min(...sel.map((i) => rtRoom(+pf.keys_array[i].action_point))) : RT_MAX;
-  }
-  // Pull RT press/release of the selected keys back inside the travel their actuation leaves.
-  function clampRt(sel) {
-    const pf = prof();
-    if (!pf) return;
-    for (const [kind, f] of [[1, 'downstroke'], [2, 'upstroke']]) {
-      const byRoom = new Map();
-      for (const i of sel) {
-        const k = pf.keys_array[i];
-        if (!k) continue;
-        const room = rtRoom(+k.action_point);
-        if (k[f] > room + 1e-6) byRoom.set(room, [...(byRoom.get(room) || []), i]);
-      }
-      for (const [room, idx] of byRoom) P().apiProfileChangeBySlider(kind, S.profile, idx, room);
-    }
-  }
+  // RT press/release are not tied to the actuation point: on release the key can be held almost
+  // to the top, so RT gets more travel than "travel - actuation". Only the firmware range applies.
+  const RT_MIN = 0.1, RT_WARN = 0.1;
+  // High-precision mode (first-gen boards on newer firmware, detected in mini.js): values go to the
+  // keyboard in 0.01 mm and the whole range is 0-2.0 mm. The step is 0.01 mm only when the keyboard
+  // reports it (identity byte 25), otherwise 0.1 mm like the official driver.
+  const isHP = () => Boolean(S.comm && S.comm.high_precision);
+  const mmStep = () => (isHP() && S.comm.hp_fine ? 0.01 : 0.1);
+  // Actuation goes past the official 2.0 mm up to what one byte holds in 0.01 mm (2.55 mm).
+  const AP_MAX = () => (isHP() ? 2.55 : 3.8);
+  const RT_MAX = () => (isHP() ? 2.0 : 3.6);
+  const HP_WARN = 0.15; // official driver: below this Kun switches are needed in high-precision mode
+  const snap = (v) => { const s = mmStep(); return Math.round(Math.round(v / s) * s * 100) / 100; };
 
   // Last line of defence before key settings reach the keyboard. mini.js clamps the ranges but
   // turns NaN into 0 mm actuation (a key that is always pressed), so broken values from storage,
-  // files or shared links are replaced here. fitRt also pulls RT inside the travel actuation leaves.
-  const KEY_LIM = { action_point: [0.2, 3.8, 2], downstroke: [0, RT_MAX, 0.5], upstroke: [0, RT_MAX, 0.5] };
-  function sanitizeKey(k, fitRt) {
+  // files or shared links are replaced here.
+  const keyLim = () => ({ action_point: [0.2, AP_MAX(), 2], downstroke: [0, RT_MAX(), 0.5], upstroke: [0, RT_MAX(), 0.5] });
+  function sanitizeKey(k) {
     let fixed = 0;
-    for (const [f, [lo, hi, d]] of Object.entries(KEY_LIM)) {
+    for (const [f, [lo, hi, d]] of Object.entries(keyLim())) {
       // null / '' / true would become 0 or 1 via Number(): treat anything but a real number as broken.
       const raw = k[f];
       const v = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
-      const safe = Number.isFinite(v) ? clamp(Math.round(v * 10) / 10, lo, hi) : d;
+      // Round to 0.01 mm so fine values survive even before the keyboard's step is known.
+      const safe = Number.isFinite(v) ? clamp(Math.round(v * 100) / 100, lo, hi) : d;
       if (safe !== k[f]) { k[f] = safe; fixed++; }
-    }
-    if (fitRt) {
-      const room = rtRoom(k.action_point);
-      for (const f of ['downstroke', 'upstroke']) if (k[f] > room) { k[f] = room; fixed++; }
     }
     return fixed;
   }
-  function sanitizeProfile(pf, fitRt) {
+  function sanitizeProfile(pf) {
     let fixed = 0;
-    for (const k of (pf && pf.keys_array) || []) if (k && typeof k === 'object') fixed += sanitizeKey(k, fitRt);
+    for (const k of (pf && pf.keys_array) || []) if (k && typeof k === 'object') fixed += sanitizeKey(k);
     return fixed;
   }
 
@@ -1180,8 +1169,8 @@
           <div><h2 class="title">${title}</h2><p class="subtitle" id="sub-${key}" data-sub="${sub}">${sub}</p></div>
           <div class="sl-val ${cls}" id="v-${key}">—</div>
         </div>
-        ${sliderHTML('s-' + key, { min, max, step: 0.1, value: min, disabled: true, lock: rt })}
-        <div class="sl-foot"><span>${min.toFixed(1)} mm</span><span id="max-${key}">${max.toFixed(1)} mm</span></div>
+        ${sliderHTML('s-' + key, { min, max, step: mmStep(), value: min, disabled: true })}
+        <div class="sl-foot"><span>${fmt(min)} mm</span><span>${fmt(max)} mm</span></div>
       </div>`;
   }
 
@@ -1192,7 +1181,7 @@
         <img class="ap-img" src="assets/switch.webp" alt="" draggable="false">
         <h2 class="ap-title">Actuation</h2>
         <div class="slider vslider off" style="--p:0" title="Where the key registers">
-          <input id="s-ap" type="range" min="${min}" max="${max}" step="0.1" value="${min}" disabled aria-label="Actuation point, mm">
+          <input id="s-ap" type="range" min="${min}" max="${max}" step="${mmStep()}" value="${min}" disabled aria-label="Actuation point, mm">
           <span class="track"></span><span class="fill"></span><span class="thumb"></span>
         </div>
         <div class="ap-val none" id="v-ap">—</div>
@@ -1202,7 +1191,7 @@
   function perfPanel() {
     return `
       <div class="perf">
-        ${apCard(0.2, 3.8)}
+        ${apCard(0.2, AP_MAX())}
         <div class="perf-main">
           <div class="bar">
             ${profileBar('p')}
@@ -1213,8 +1202,8 @@
             <span id="save-state" class="save-state"></span>
           </div>
           <div class="sliders3">
-            ${slCard('ds', 'Rapid Trigger', 'press sensitivity', 'rt', RT_MIN, RT_MAX, true)}
-            ${slCard('us', 'RT release', 'release sensitivity', 'rt', RT_MIN, RT_MAX, true)}
+            ${slCard('ds', 'Rapid Trigger', 'press sensitivity', 'rt', isHP() ? 0.01 : RT_MIN, RT_MAX(), true)}
+            ${slCard('us', 'RT release', 'release sensitivity', 'rt', isHP() ? 0.01 : RT_MIN, RT_MAX(), true)}
           </div>
         </div>
       </div>`;
@@ -1229,7 +1218,7 @@
     const first = sel.length ? pf.keys_array[sel[0]] : null;
     const fields = { ap: 'action_point', ds: 'downstroke', us: 'upstroke' };
     for (const [k, f] of Object.entries(fields)) {
-      const v = first ? (k === 'ap' ? first[f] : Math.max(0.1, first[f])) : (k === 'ap' ? 2 : 0.5);
+      const v = first ? (k === 'ap' ? first[f] : Math.max(isHP() ? 0.01 : 0.1, first[f])) : (k === 'ap' ? Math.min(2, AP_MAX()) : 0.5);
       const mixed = first && sel.some((i) => Math.abs(pf.keys_array[i][f] - first[f]) > 0.001);
       const el = $('#v-' + k);
       el.classList.toggle('none', !first);
@@ -1240,20 +1229,16 @@
     const slot = $('#rtx-slot');
     if (slot) slot.innerHTML = rtxButtonHTML();
 
-    // Real RT range left after actuation + misclick warning for hair-trigger values.
-    const lim = rtLimit(pf, sel);
+    // Misclick warning for hair-trigger values.
     for (const k of ['ds', 'us']) {
-      const card = $('#sl-' + k), sub = $('#sub-' + k), max = $('#max-' + k), input = $('#s-' + k);
+      const card = $('#sl-' + k), sub = $('#sub-' + k);
       if (!card) continue;
-      const limited = first && lim < RT_MAX - 1e-6;
-      input.closest('.slider').style.setProperty('--lk', limited ? (lim - RT_MIN) / (RT_MAX - RT_MIN) : 1);
-      max.textContent = limited ? `${fmt(lim)} mm left` : `${fmt(RT_MAX)} mm`;
-      max.classList.toggle('limited', !!limited);
-      max.title = limited ? `Actuation at ${fmt(first.action_point)} mm leaves ${fmt(lim)} mm of travel for Rapid Trigger` : '';
       const v = first ? +first[k === 'ds' ? 'downstroke' : 'upstroke'] : 1;
-      const warn = S.rt && first && v <= RT_WARN + 1e-6;
+      const hpWarn = isHP() && S.rt && first && v < HP_WARN - 1e-6;
+      const warn = hpWarn || (S.rt && first && v <= RT_WARN + 1e-6);
       card.classList.toggle('warn', !!warn);
       sub.textContent = k === 'ds' && !S.rt ? 'Rapid Trigger is off'
+        : hpWarn ? `⚠ Below ${fmt(HP_WARN)} mm use Kun switches, otherwise keys may drop out`
         : warn ? `⚠ ${fmt(RT_WARN)} mm is very sensitive — may cause misclicks` : sub.dataset.sub;
     }
   }
@@ -1795,11 +1780,7 @@
   const fwUrl = (name) => `https://github.com/${FW_REPO}/raw/${FW_BRANCH}/${encodeURIComponent(name)}`;
   const fwDate = (d) => (d ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '');
   const verKey = (v) => v.split('.').map((n) => n.padStart(4, '0')).join('.');
-  // Updater v2.3.4+ flashes firmware for DrunkDeer's new official driver and the new "Kun" switches;
-  // after it the keyboard no longer works with DrunkControl.
-  const FW_BREAKS = '2.3.4';
-  const FW_BREAKS_NOTE = `Updater v${FW_BREAKS} is made for DrunkDeer’s new official driver and the new “Kun” switches. After flashing it, DrunkControl stops working with the keyboard.`;
-  const fwBreaks = (f) => f && f.kind === 'updater' && f.ver && verKey(f.ver) >= verKey(FW_BREAKS);
+
 
   // "DrunkdeerUpdaterV2.3.4.zip" → updater; "drunkdeer_A75_Pro_us_v0004_20240511.zip" → model firmware.
   function parseFw(f) {
@@ -1843,10 +1824,9 @@
       ['Other files', all.filter((f) => f.kind === 'other')],
     ].filter(([, list]) => list.length);
     const item = (f, i) => {
-      const badge = fwBreaks(f) ? '<span class="badge warn">Breaks DrunkControl</span>'
-        : i === 0 && f.kind === 'updater' ? '<span class="badge">Latest</span>' : '';
+      const badge = i === 0 && f.kind === 'updater' ? '<span class="badge">Latest</span>' : '';
       const meta = [f.note, f.size ? (f.size / 1048576).toFixed(1) + ' MB' : ''].filter(Boolean).join(' · ');
-      const small = fwBreaks(f) ? [meta, 'For the new official driver and “Kun” switches — DrunkControl stops working after it.'].filter(Boolean).join(' · ') : meta || f.name;
+      const small = meta || f.name;
       return `<li class="fw-item">
           <span class="fw-name"><b>${esc(f.title)}</b>${badge}<small>${esc(small)}</small></span>
           <a class="btn" href="${fwUrl(f.name)}" target="_blank" rel="noopener" title="${esc(f.name)}"><span class="ico ico-download" aria-hidden="true"></span>Download</a>
@@ -1872,7 +1852,52 @@
     }
     if (box()) box().innerHTML = fwListHTML();
     const up = latestUpdater(), link = $('#fw-latest');
-    if (up && link) { link.href = fwUrl(up.name); link.title = up.name; $('#fw-latest-ver').textContent = up.title; $('#fw-latest-warn').hidden = !fwBreaks(up); }
+    if (up && link) { link.href = fwUrl(up.name); link.title = up.name; $('#fw-latest-ver').textContent = up.title; }
+  }
+
+  // Experimental: flash firmware from DrunkDeer's updater folder chosen by the user (js/flasher.js).
+  function pickUpdaterFolder() {
+    if (S.demo || !S.device || !window.DCFlasher) return;
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.webkitdirectory = true;
+    inp.addEventListener('change', () => { if (inp.files.length) flashFiles(window.DCFlasher.fromFolder(inp.files), false); });
+    inp.click();
+  }
+  // Downloads the newest whitelisted updater from the firmware archive (its SHA-256 is checked).
+  async function downloadAndFlash(btn) {
+    if (S.demo || !S.device || !window.DCFlasher || btn.disabled) return;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    try {
+      const got = await window.DCFlasher.download((p) => { btn.textContent = `Downloading ${Math.round(p * 100)}%`; });
+      btn.textContent = 'Checking…';
+      await flashFiles(got.files, true);
+    } catch (err) {
+      toast(err.message || String(err), 'err');
+    } finally {
+      if (btn.isConnected) { btn.disabled = false; btn.innerHTML = label; }
+    }
+  }
+  async function flashFiles(files, fromArchive) {
+    if (!S.connected || S.demo) return;
+    const c = S.comm, dev = S.device;
+    let plan;
+    try {
+      plan = await window.DCFlasher.prepare(files, { identity: c.identity, vid: dev.vendorId, pid: dev.productId });
+    } catch (err) { toast(err.message || String(err), 'err'); return; }
+    if (fromArchive && !plan.verified) { toast('The firmware for this keyboard is not in the verified list.', 'err'); return; }
+    const cur = c.firmware_version_string || '?';
+    const ok = await formDialog({ title: 'Update firmware', ok: plan.verified ? 'Start update' : 'Flash anyway', html:
+      `<dl class="kv"><dt>Keyboard</dt><dd>${esc(S.model.name)}</dd><dt>Installed</dt><dd>v${esc(cur)}</dd>
+        <dt>New</dt><dd>v${esc(plan.target)}</dd><dt>File</dt><dd>${esc(plan.folder)}</dd>
+        <dt>Check</dt><dd>${plan.verified ? '✓ Verified (known SHA-256)' : '<span class="bp-warn">⚠ Not in the verified list</span>'}</dd></dl>
+      ${plan.verified ? '' : '<p class="bp-warn">This firmware file is not one DrunkControl knows. Flash it only if it comes straight from DrunkDeer.</p>'}
+      <p><b>Experimental.</b> This is not DrunkDeer’s tool. If the update is cut off, the keyboard stays in boot mode until it is flashed again here or with the official updater. Don’t unplug the keyboard or close the tab while it runs. Profiles stored in this browser are kept.</p>` });
+    if (!ok || !S.connected) return;
+    if ($('#settings').open) $('#settings').close();
+    await window.DCFlasher.flash(dev, plan, `${S.model.name} (type ${S.type}), firmware v${cur}`);
+    onDisconnected(null, 300);
   }
 
   // ---------------------------------------------------------------- settings modal (ATK Hub style)
@@ -1911,11 +1936,13 @@
           <button class="btn danger" type="button" data-act="leave">${S.demo ? 'Exit demo' : 'Disconnect'}</button></div>`,
       firmware: `<h3>Firmware</h3>
         <div class="row"><span class="lbl">Installed version<small>Custom per-key lighting needs a recent firmware.</small></span><b>${esc(fw)}</b></div>
-        <div class="row"><span class="lbl">Latest updater<small><span id="fw-latest-ver">${esc(latestUpdater().title)}</span> · DrunkDeer’s Windows flashing tool.</small>
-            <span id="fw-latest-warn" class="badge warn" ${fwBreaks(latestUpdater()) ? '' : 'hidden'}>Breaks DrunkControl</span></span>
+        <div class="row"><span class="lbl">Latest updater<small><span id="fw-latest-ver">${esc(latestUpdater().title)}</span> · DrunkDeer’s Windows flashing tool.</small></span>
           <a id="fw-latest" class="btn" href="${fwUrl(latestUpdater().name)}" target="_blank" rel="noopener" title="${esc(latestUpdater().name)}"><span class="ico ico-download" aria-hidden="true"></span>Download</a></div>
         <p class="fw-note">Don’t update the firmware if your keyboard works fine. Flash a new version only if you’re having problems.</p>
-        <p class="fw-note">${esc(FW_BREAKS_NOTE)}</p>
+        ${S.demo ? "" : `<div class="row"><span class="lbl">Update from the browser <span class="badge warn">Experimental</span><small>Downloads ${esc(window.DCFlasher ? window.DCFlasher.latestName : '')} from the firmware archive, checks it against known SHA-256 hashes and picks the firmware for this keyboard. Or choose an unpacked updater folder.</small></span>
+          <span class="fw-actions"><button class="btn primary" type="button" data-act="fw-download"><span class="ico ico-download" aria-hidden="true"></span>Download &amp; update</button>
+          <button class="btn" type="button" data-act="fw-flash">Folder…</button></span></div>
+`}
         <div class="row"><span class="lbl">User manual<small>Key combinations and hardware reset.</small></span>
           <a class="btn" href="${MANUAL_URL}" target="_blank" rel="noopener">Open</a></div>
         <div class="row fw-head"><span class="lbl">Older versions
@@ -2042,7 +2069,7 @@
     keys = keys && keys.filter(Boolean);
     if (!keys || !keys.length || keys.every((k) => !Number.isFinite(k.ap))) { toast('Import failed: no key settings found in this file.', 'err'); return; }
 
-    const fix = (v, lo, hi, d) => (Number.isFinite(v) ? clamp(Math.round(v * 10) / 10, lo, hi) : d);
+    const fix = (v, lo, hi, d) => (Number.isFinite(v) ? clamp(Math.round(v * 100) / 100, lo, hi) : d);
     const it = P().apiProfileCreateNew(LANG);
     let base = String(name || file.name.replace(/\.json$/i, '') || 'Imported').slice(0, 30), nm = base;
     for (let n = 2; P().getProfileByName(nm) && nm !== it.showname; n++) nm = base.slice(0, 28) + ' ' + n;
@@ -2052,10 +2079,10 @@
     const n = Math.min(dst.keys_array.length, keys.length);
     for (let i = 0; i < n; i++) {
       const d = dst.keys_array[i], k = keys[i];
-      d.action_point = fix(k.ap, 0.2, 3.8, d.action_point);
-      d.downstroke = fix(k.ds, 0, 3.6, d.downstroke);
-      d.upstroke = fix(k.us, 0, 3.6, d.upstroke);
-      sanitizeKey(d, true);
+      d.action_point = fix(k.ap, 0.2, AP_MAX(), d.action_point);
+      d.downstroke = fix(k.ds, 0, RT_MAX(), d.downstroke);
+      d.upstroke = fix(k.us, 0, RT_MAX(), d.upstroke);
+      sanitizeKey(d);
     }
     const ok = P().apiSaveProfileSolution(S.profile);
     if (rt !== null && rt !== undefined && Boolean(rt) !== S.rt) setSwitches(S.turbo, Boolean(rt));
@@ -2258,12 +2285,9 @@
         const kind = { 's-ap': 0, 's-ds': 1, 's-us': 2 }[t.id];
         const pf = prof();
         const sel = [...S.sel].filter((i) => pf && pf.keys_array[i]);
-        let v = Math.round(+t.value * 10) / 10;
+        const v = snap(+t.value);
         if (!sel.length || !Number.isFinite(v)) return;
-        // RT can't use more travel than the actuation point leaves: hold the thumb at the limit.
-        if (kind) { const lim = rtLimit(pf, sel); if (v > lim) { v = lim; t.value = v; syncSlider(t); } }
         P().apiProfileChangeBySlider(kind, S.profile, sel, v);
-        if (kind === 0) clampRt(sel);
         updatePerf();
         paintKeys();
       }
@@ -2338,6 +2362,8 @@
       const act = b.dataset.act;
       if (act === 'leave') leave();
       if (act === 'fw-refresh') renderFirmwareArchive(true);
+      if (act === 'fw-flash') pickUpdaterFolder();
+      if (act === 'fw-download') downloadAndFlash(b);
       if (act === 'lib-refresh') loadCommunity(true).then(() => renderSettings(false));
       if (act === 'mig-snippet') navigator.clipboard?.writeText(MIGRATE_SNIPPET).then(() => toast('Copied', 'ok'), () => toast('Copy the line manually', 'err'));
       if (act === 'mig-file') { S.importTarget = 'migrate'; $('#file-import').click(); }

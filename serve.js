@@ -24,7 +24,7 @@ function vercelRes(res) {
 // Same security headers as vercel.json (keep them in sync).
 const CSP = [
   "default-src 'self'", "script-src 'self' 'unsafe-inline' https://cdn.vercel-insights.com", "style-src 'self' 'unsafe-inline'",
-  "font-src 'self'", "img-src 'self' data:", "connect-src 'self' https://api.github.com https://vitals.vercel-insights.com",
+  "font-src 'self'", "img-src 'self' data:", "connect-src 'self' https://api.github.com https://raw.githubusercontent.com https://cdn.jsdelivr.net https://vitals.vercel-insights.com",
   "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
 const SECURITY = {

@@ -443,15 +443,6 @@ body::after {
 .slider.off { opacity: .4; }
 .slider.off .thumb { transform: none; }
 
-/* Part of the RT track the actuation point has used up (from --lk to the end) */
-.slider .lock {
-  position: absolute; top: 8px; height: 9px; right: 0; border-radius: 0 48px 48px 0; pointer-events: none;
-  left: calc(var(--lk, 1) * (100% - 25px) + 12.5px); opacity: calc(min(1, (1 - var(--lk, 1)) * 1000));
-  background: repeating-linear-gradient(135deg, rgba(255, 121, 121, .5) 0 3px, transparent 3px 7px), var(--bg);
-  border: 1px solid rgba(255, 121, 121, .35); box-sizing: border-box;
-  transition: left .3s var(--ease), opacity .2s;
-}
-.sl-foot .limited { color: var(--ap); font-weight: 700; cursor: help; }
 .sl.warn { border-color: rgba(255, 210, 125, .45); }
 .sl.warn .subtitle { color: var(--ap); }
 
@@ -809,3 +800,14 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after { transition-durat
 .mig-code code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12px; color: #fff; }
 .mig-code .btn { height: 30px; padding: 0 12px; flex: none; }
 textarea.mig-text { width: 100%; height: auto; min-height: 120px; border-radius: 18px; padding: 10px 14px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+
+/* Bootloader probe (js/bootprobe.js) */
+dialog.modal.bootprobe { width: min(640px, calc(100vw - 32px)); }
+.bp-log { max-height: 280px; overflow: auto; padding: 10px 12px; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--text-2); white-space: pre-wrap; word-break: break-all; }
+.bp-log:empty::before { content: 'Log is empty.'; color: var(--muted); }
+.bp-line.ok { color: #fff; }
+.bp-line.err { color: #ff7a7a; }
+.bootprobe .bp-note { font-size: 12px; color: var(--muted); }
+.bp-bar { height: 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.bp-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.bp-warn { color: #ffb15c !important; }
