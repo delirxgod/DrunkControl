@@ -1933,6 +1933,20 @@
           <label class="switch"><input id="pref-anim" type="checkbox" ${S.prefs.anim ? 'checked' : ''} aria-label="Animations"></label></div>
         <div class="row"><span class="lbl">Nickname for shared presets<small>Shown next to presets you publish.</small></span>
           <input id="pref-author" class="input" type="text" maxlength="24" placeholder="Anonymous" value="${esc(S.prefs.author)}" aria-label="Nickname"></div>`,
+      migrate: `<h3>Import from the old site</h3>
+        <p>Move your profiles from the old web driver (drunkdeer-antler.com). It keeps them only in your browser, so they have to be copied over once.</p>
+        <ol class="mig-steps">
+          <li>Open the old site in this browser (the keyboard doesn’t need to work there).</li>
+          <li>Press <kbd>F12</kbd> → <b>Console</b>, paste this line and press <kbd>Enter</kbd> — it copies all its data:
+            <span class="mig-code"><code>${esc(MIGRATE_SNIPPET)}</code><button class="btn" type="button" data-act="mig-snippet">Copy</button></span></li>
+          <li>Paste it below, or choose a saved <b>.json</b> export file.</li>
+        </ol>
+        <textarea id="mig-text" class="input mig-text" rows="6" spellcheck="false" placeholder="${esc(`{ "${P().storage_prefix}1": "…", … }`)}" aria-label="Exported data"></textarea>
+        <div class="toolbar">
+          <button class="btn primary" type="button" data-act="mig-run">Import profiles</button>
+          <button class="btn" type="button" data-act="mig-file"><span class="ico ico-download" aria-hidden="true"></span>Choose file…</button>
+        </div>
+        <p class="fw-note">Profiles for the connected ${esc(S.model.name)} are added as new ones; nothing you have here is changed.</p>`,
       about: `<h3>About</h3>
         <p>Unofficial driver for first-gen DrunkDeer keyboards (A75, A75 Pro, G65, G60, G75). Profiles, colours and remaps are stored in this browser and sent to the keyboard over WebHID.</p>
         <div class="row"><span class="lbl">DrunkControl v${esc(DRIVER_VERSION)}<small>Source code on <a href="${DRIVER_REPO}" target="_blank" rel="noopener">GitHub</a>.</small></span>
@@ -2065,6 +2079,126 @@
       if (why) { toast(`Import refused: ${why}. Sending this file could scramble the key layout.`, 'err'); return; }
     }
     r.remapProfileImport(file, LANG);
+  }
+
+  // ---- Migration from the old web driver (drunkdeer-antler.com).
+  // That site keeps everything in localStorage under the same keys mini.js uses here
+  // (ddeer<Model>Profile<N>, ddeer<Model>KeyProfile<N>, ...), but on another origin, so the data has to
+  // be carried over by hand: a dump of its localStorage (object of key → JSON string) is read here and
+  // every profile for the connected model is added as a new profile. Nothing existing is overwritten.
+  const MIGRATE_SNIPPET = 'copy(JSON.stringify(localStorage, null, 2))';
+  function parseStorageDump(text) {
+    let o;
+    try { o = JSON.parse(text); } catch { return null; }
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    const out = new Map();
+    for (const [k, v] of Object.entries(o)) {
+      if (!/^ddeer\w+$/.test(k)) continue;
+      let val = v;
+      if (typeof v === 'string') { try { val = JSON.parse(v); } catch { continue; } }
+      if (val && typeof val === 'object') out.set(k, val);
+    }
+    return out;
+  }
+  const storageEntries = (dump, prefix) => {
+    const re = new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\d+)$');
+    return [...dump].filter(([k]) => re.test(k)).sort((a, b) => Number(a[0].match(re)[1]) - Number(b[0].match(re)[1])).map(([, v]) => v);
+  };
+  const freeName = (base, taken) => {
+    base = String(base || 'Imported').trim().slice(0, 30) || 'Imported';
+    if (!taken(base)) return base;
+    const b = base.slice(0, 21) + ' (old)';
+    if (!taken(b)) return b;
+    for (let n = 2; ; n++) if (!taken(`${b} ${n}`)) return `${b} ${n}`;
+  };
+  // Keep only Dual-Trigger / Last Win pairs that point at real keys.
+  function migrateRtp(src) {
+    const rtp = rtpDefault();
+    if (!src || typeof src !== 'object') return rtp;
+    const ok = (p) => p && p.mainKey && p.triggerKey && Number.isInteger(p.mainKey.value) && Number.isInteger(p.triggerKey.value) && p.mainKey.value !== p.triggerKey.value;
+    const rdt = (Array.isArray(src.rdt_rtpSettings) ? src.rdt_rtpSettings : []).filter(ok);
+    const lw = (Array.isArray(src.lw_rtpSettings) ? src.lw_rtpSettings : []).filter(ok).slice(0, RTX_MAX_LW);
+    const pair = (p, rdtOn) => ({ isRdtEnabled: rdtOn, mainKey: keyRef(p.mainKey.value), triggerKey: keyRef(p.triggerKey.value), ...(rdtOn ? { x2Reset: 0.5, x2Active: 3 } : {}) });
+    rtp.rdt_rtpSettings = rdt.map((p) => pair(p, true));
+    rtp.lw_rtpSettings = lw.map((p) => pair(p, false));
+    rtp.lw_temp_list = lw.map((p) => [keyRef(p.mainKey.value), keyRef(p.triggerKey.value)]);
+    rtp.rdt_open = Boolean(src.rdt_open) && rdt.length > 0;
+    rtp.lw_open = !rtp.rdt_open && Boolean(src.lw_open) && lw.length > 0;
+    rtp.rtp_model = rtp.rdt_open ? 'rdt' : rtp.lw_open ? 'lw' : '';
+    return rtp;
+  }
+  const remapIsDefault = (o, r) => ['keyCodeDefault', 'keyCodeFn1', 'keyCodeFn2'].every((l, li) => {
+    const def = [r.keyCodeLayer0, r.keyCodeLayer1, r.keyCodeLayer2][li] || [];
+    return o[l].every((k, i) => !def[i] ? !k.keyCmd : (k.keyCmd || 0) === (def[i].keyCmd || 0) && (k.keyCode || 0) === (def[i].keyCode || 0) && (k.keyType || 0) === (def[i].keyType || 0));
+  });
+
+  async function migrateOldSite(text) {
+    const dump = parseStorageDump(text);
+    if (!dump) { toast('Import failed: this is not valid JSON.', 'err'); return; }
+    const p = P(), r = R();
+    const perf = storageEntries(dump, p.storage_prefix).filter((o) => Array.isArray(o.keys_array) && o.keys_array.some((k) => k && 'action_point' in k));
+    const remaps = r ? storageEntries(dump, r.storage_prefix).filter((o) => ['keyCodeDefault', 'keyCodeFn1', 'keyCodeFn2'].every((l) => Array.isArray(o[l]))) : [];
+    if (!perf.length && !remaps.length) {
+      const other = new Set();
+      for (const k of dump.keys()) { const m = k.match(/^ddeer(\w+?)(?:Key)?Profile\d+$/); if (m) other.add(m[1].replace(/Key$/, '')); }
+      toast(other.size
+        ? `No profiles for the ${S.model.name} in this file. It has profiles for: ${[...other].join(', ')} — connect that keyboard to import them.`
+        : 'No profiles found. Export the localStorage of the old site (see the steps above).', 'err');
+      return;
+    }
+
+    // Remaps that are just the factory layout are skipped; broken ones are refused like a normal import.
+    const allowed = r ? remapAllowed(r) : null;
+    const remapBad = [], remapUse = [];
+    for (const o of remaps) {
+      const why = ['keyCodeDefault', 'keyCodeFn1', 'keyCodeFn2'].map((l) => checkRemapLayer(o[l], allowed)).find(Boolean);
+      if (why) remapBad.push(o.showName || '?');
+      else if (!remapIsDefault(o, r)) remapUse.push(o);
+    }
+
+    const list = (names) => names.map((n) => `“${esc(n)}”`).join(', ');
+    const html = `<p>Found for the ${esc(S.model.name)}:</p>
+      <p><b>${perf.length}</b> key settings profile${perf.length === 1 ? '' : 's'}${perf.length ? ': ' + list(perf.map((o) => o.showname || '?')) : ''}</p>
+      <p><b>${remapUse.length}</b> key remap profile${remapUse.length === 1 ? '' : 's'}${remapUse.length ? ': ' + list(remapUse.map((o) => o.showName || '?')) : ''}${remaps.length - remapUse.length - remapBad.length ? ` <small>(${remaps.length - remapUse.length - remapBad.length} with the default layout skipped)</small>` : ''}</p>
+      ${remapBad.length ? `<p>Skipped as damaged: ${list(remapBad)}</p>` : ''}
+      <p>They are added as new profiles, your current ones stay as they are.</p>`;
+    if (!perf.length && !remapUse.length) { toast('Nothing to import: the remap profiles in this file only have the default layout.', 'ok'); return; }
+    if (!(await formDialog({ title: 'Import from the old site', ok: 'Import', html }))) return;
+
+    const added = [];
+    for (const o of perf) {
+      const it = p.apiProfileCreateNew(LANG);
+      if (!it) break;
+      const nm = freeName(o.showname, (n) => n !== it.showname && !!p.getProfileByName(n));
+      if (nm !== it.showname) p.apiProfileChangeName(it.showname, nm);
+      const dst = p.getProfileByName(nm) || it;
+      const n = Math.min(dst.keys_array.length, o.keys_array.length);
+      for (let i = 0; i < n; i++) {
+        const d = dst.keys_array[i], k = o.keys_array[i] || {};
+        d.action_point = k.action_point; d.downstroke = k.downstroke; d.upstroke = k.upstroke;
+        sanitizeKey(d, true);
+      }
+      dst.rtp = migrateRtp(o.rtp);
+      p.writeProfileToStorage(dst);
+      added.push(dst.showname);
+    }
+    let remapAdded = 0;
+    for (const o of remapUse) {
+      const it = r.remapProfileNew(LANG);
+      if (!it) break;
+      it.copyFullProfile(o);
+      const nm = freeName(o.showName, (n) => n !== it.showName && !!r.getProfileByName(n));
+      it.showName = nm;
+      r.writeProfileToStorage(it);
+      remapAdded++;
+    }
+
+    $('#settings').close();
+    if (S.tab === 'perf' || S.tab === 'remap') renderPanel(false);
+    const parts = [];
+    if (added.length) parts.push(`${added.length} profile${added.length === 1 ? '' : 's'}`);
+    if (remapAdded) parts.push(`${remapAdded} remap${remapAdded === 1 ? '' : 's'}`);
+    toast(`Imported ${parts.join(' and ')}. Pick one in the profile list to send it to the keyboard.`, 'ok');
   }
 
   function bind() {
@@ -2205,6 +2339,13 @@
       if (act === 'leave') leave();
       if (act === 'fw-refresh') renderFirmwareArchive(true);
       if (act === 'lib-refresh') loadCommunity(true).then(() => renderSettings(false));
+      if (act === 'mig-snippet') navigator.clipboard?.writeText(MIGRATE_SNIPPET).then(() => toast('Copied', 'ok'), () => toast('Copy the line manually', 'err'));
+      if (act === 'mig-file') { S.importTarget = 'migrate'; $('#file-import').click(); }
+      if (act === 'mig-run') {
+        const t = $('#mig-text').value.trim();
+        if (!t) { toast('Paste the exported data first, or choose a file.', 'err'); return; }
+        migrateOldSite(t);
+      }
     });
     sheet.addEventListener('change', (e) => {
       const t = e.target;
@@ -2222,6 +2363,7 @@
       e.target.value = '';
       if (!f) return;
       if (S.importTarget === 'remap') importRemapFile(f);
+      else if (S.importTarget === 'migrate') f.text().then(migrateOldSite);
       else importPerfFile(f);
     });
 
