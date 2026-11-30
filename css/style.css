@@ -811,3 +811,10 @@ dialog.modal.bootprobe { width: min(640px, calc(100vw - 32px)); }
 .bp-bar { height: 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
 .bp-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 .bp-warn { color: #ffb15c !important; }
+.recover-btn {background: none; border: none; font-size: 12px; color: #6c2e2e
+}
+.bootprobe .bp-src { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.bootprobe .bp-pick { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.bootprobe .bp-pick .select { flex: 1; min-width: 0; }
+.bootprobe .bp-hint { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.bootprobe [data-bp="rc-enter"] { color: #fff; border-color: var(--line-2); }

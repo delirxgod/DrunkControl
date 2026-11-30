@@ -198,7 +198,8 @@
     dlg.addEventListener('click', (e) => {
       const b = e.target.closest('[data-bp]');
       if (!b) return;
-      if (b.dataset.bp === 'close' && !busy) dlg.close();
+      if (b.dataset.bp === 'close' && !busy) { dlg.close(); dropPending(); }
+      if (b.dataset.bp.startsWith('rc-') && !busy) recoverClick(b.dataset.bp, b);
       if (b.dataset.bp === 'main' && onMain) { btnMain.disabled = true; onMain(); }
       if (b.dataset.bp === 'copy') {
         navigator.clipboard.writeText(lines.join('\n')).then(
@@ -302,9 +303,8 @@
   }
 
   // ------------------------------------------------------------------ prepare (all checks, no device access)
-  // files: FileList from <input webkitdirectory>; kb: { identity:[a,b,c], vid, pid, fw }
   // files: [{ path, text(), arrayBuffer() }] from fromFolder() or download(); the updater root is where config/config.ini is.
-  async function prepare(files, kb) {
+  async function readUpdater(files) {
     const cfgEntry = files.find((f) => /(^|\/)config\/config\.ini$/i.test(f.path));
     const root = cfgEntry ? cfgEntry.path.slice(0, cfgEntry.path.length - 'config/config.ini'.length) : '';
     const byPath = new Map();
@@ -313,17 +313,41 @@
     const cfgFile = get('config/config.ini');
     if (!cfgFile) throw new Error('config/config.ini not found. Choose the DrunkdeerUpdater folder itself.');
     const cfg = parseIni(await cfgFile.text());
+    const devices = [];
+    for (const [sec, v] of Object.entries(cfg)) {
+      if (!/^DEVICE\d+$/i.test(sec) || !v.identity || !v.vidandpid || !v.folder) continue;
+      devices.push({
+        ...v,
+        idHex: v.identity.split(',').map((x) => num(x).toString(16).padStart(2, '0')).join(''),
+        vidpid: v.vidandpid.split(',').map((x) => num(x).toString(16).padStart(4, '0')).join(','),
+      });
+    }
+    return { byPath, get, devices };
+  }
+
+  // Models a bricked board can be recovered with: same protocol and the folder really exists.
+  function recoverableModels(up) {
+    const seen = new Set();
+    return up.devices.filter((d) => {
+      const k = norm(d.folder);
+      if (d.updatetype || seen.has(k) || !up.get(`${d.folder}/update_config.ini`)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+
+  // kb: { identity:[a,b,c], vid, pid } of a working keyboard.
+  async function prepare(files, kb) {
+    const up = await readUpdater(files);
     if (!kb.identity) throw new Error('The keyboard did not report its identity. Reconnect it and try again.');
     const idHex = kb.identity.map((v) => v.toString(16).padStart(2, '0')).join('');
     const vidpid = `${kb.vid.toString(16).padStart(4, '0')},${kb.pid.toString(16).padStart(4, '0')}`;
-    let dev = null;
-    for (const [sec, v] of Object.entries(cfg)) {
-      if (!/^DEVICE\d+$/i.test(sec) || !v.identity || !v.vidandpid) continue;
-      const id = v.identity.split(',').map((x) => num(x).toString(16).padStart(2, '0')).join('');
-      const vp = v.vidandpid.split(',').map((x) => num(x).toString(16).padStart(4, '0')).join(',');
-      if (id === idHex && vp === vidpid) { dev = v; break; }
-    }
+    const dev = up.devices.find((d) => d.idHex === idHex && d.vidpid === vidpid);
     if (!dev) throw new Error(`This updater has no firmware for identity ${idHex} on ${vidpid}.`);
+    return buildPlan(up, dev);
+  }
+
+  async function buildPlan({ byPath, get }, dev) {
     if (dev.updatetype) throw new Error('This model uses a different update method (not supported here).');
     const folder = dev.folder;
     const upCfgFile = get(`${folder}/update_config.ini`);
@@ -390,14 +414,20 @@
     throw new Error(`${name}: the bootloader stopped answering.`);
   }
 
-  async function runFlash(plan) {
-    let b, started = false, done = false;
+  // open: { boot, info } from recovery, already connected and answered getv; otherwise the user picks the device.
+  async function runFlash(plan, open) {
+    let b, info, started = false, done = false;
     setBusy(true);
     try {
-      b = await chooseBoot();
-      if (!b) { log('No device chosen.', 'err'); setMain('Connect bootloader', () => runFlash(plan)); return; }
-      await sleep(plan.addTime);
-      const info = await getv(b);
+      if (open) {
+        ({ boot: b, info } = open);
+        pending = null;
+      } else {
+        b = await chooseBoot();
+        if (!b) { log('No device chosen.', 'err'); setMain('Connect bootloader', () => runFlash(plan)); return; }
+        await sleep(plan.addTime);
+        info = await getv(b);
+      }
       if (!info || !info.ok) throw new Error('The bootloader did not answer "getv" as expected.');
       if ((plan.fileVer & 0xfff) > (info.boot & 0xfff)) log(`Note: file version ${h4(plan.fileVer)} is newer than the bootloader ${h4(info.boot)}.`);
       const helper = plan.helpers.find((h) => (info.chip & 0xfff) >= h.minChip);
@@ -464,5 +494,132 @@
     setMain('Connect bootloader', () => runFlash(plan));
   }
 
-  window.DCFlasher = { prepare, flash, download, fromFolder, latestName: UPDATERS[UPDATERS.length - 1].name };
+  // ------------------------------------------------------------------ recovery (board already stuck in boot mode)
+  let pending = null; // { boot, info } kept open between "connect" and "flash"
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const fwVer = (v) => { v = String(v || '').replace(/^0x0*/i, ''); return v ? 'v0.' + v.padStart(2, '0') : ''; };
+
+  async function dropPending() {
+    const p = pending;
+    pending = null;
+    if (p) await p.boot.close();
+  }
+
+  async function recover() {
+    if (!('hid' in navigator)) return;
+    await dropPending();
+    openDialog('Recovery mode',
+      `For a keyboard that is stuck in boot mode after a failed update: no lighting, it doesn’t type and DrunkControl doesn’t find it.
+       In Windows Device Manager it shows up as a HID device with <b>VID_352D&amp;PID_1101</b>.
+       Press <b>Connect bootloader</b> and pick <b>352d:1101</b>. If the list is empty, the board is not in boot mode.
+       <span class="bp-src"><button class="btn" type="button" data-bp="rc-enter">Try to switch to boot mode</button></span>
+       <small class="bp-hint">For a board that still shows up as a DrunkDeer keyboard (but DrunkControl can’t use it): asks it to restart into boot mode, the same way the official updater does.</small>`,
+      'Nothing is written until you choose the firmware and press Flash.');
+    setMain('Connect bootloader', recoverConnect);
+  }
+
+  async function recoverConnect() {
+    setBusy(true);
+    try {
+      const b = await chooseBoot();
+      if (!b) { log('No device chosen.', 'err'); setMain('Connect bootloader', recoverConnect); return; }
+      const info = await getv(b);
+      if (!info || !info.ok) {
+        await b.close();
+        throw new Error('The bootloader did not answer "getv" as expected.');
+      }
+      pending = { boot: b, info };
+      b.dev.addEventListener('disconnect', () => { if (pending && pending.boot === b) { pending = null; log('The bootloader disconnected.', 'err'); setMain('Connect bootloader', recoverConnect); } }, { once: true });
+      log('Bootloader is connected. Now get the firmware.', 'ok');
+      showSource();
+    } catch (err) {
+      log('Error: ' + (err.message || err), 'err');
+      setMain('Connect bootloader', recoverConnect);
+    } finally { setBusy(false); }
+  }
+
+  function showSource() {
+    dlg.querySelector('.bp-text').innerHTML =
+      `The bootloader can’t tell which model it belongs to, so you choose the firmware yourself.
+       <span class="fw-actions bp-src"><button class="btn primary" type="button" data-bp="rc-download">Download ${esc(UPDATERS[UPDATERS.length - 1].name)}</button>
+       <button class="btn" type="button" data-bp="rc-folder">Folder…</button></span>`;
+    dlg.querySelector('.bp-note').textContent = 'Nothing has been written yet.';
+    setMain(null);
+  }
+
+  async function recoverFiles(files, fromArchive) {
+    let up;
+    try { up = await readUpdater(files); } catch (err) { log('Error: ' + (err.message || err), 'err'); return; }
+    const models = recoverableModels(up);
+    if (!models.length) { log('This updater has no first-gen firmware.', 'err'); return; }
+    const opts = models.map((d, i) => `<option value="${i}">${esc(d.folder)}${d.version ? ' · ' + esc(fwVer(d.version)) : ''}</option>`).join('');
+    dlg.querySelector('.bp-text').innerHTML =
+      `Choose <b>exactly</b> your model and layout. Firmware for another board flashes fine but leaves the keys wrong or the board unusable until it is flashed again.
+       <b>_WIN</b> vs <b>_MAC</b>: pick the one the board used before (most boards: _WIN).
+       <label class="bp-pick">Firmware <select class="select" data-bp-model><option value="">— choose —</option>${opts}</select></label>`;
+    const sel = dlg.querySelector('[data-bp-model]');
+    setMain(null);
+    sel.addEventListener('change', async () => {
+      setMain(null);
+      const d = models[Number(sel.value)];
+      if (!sel.value || !d) return;
+      try {
+        const plan = await buildPlan(up, d);
+        if (fromArchive && !plan.verified) { log(`${d.folder}: not in the verified list, skipped.`, 'err'); return; }
+        log(`Firmware: ${plan.folder}/${plan.fileName} → v${plan.target}, checksum OK${plan.verified ? ', SHA-256 verified' : ', NOT in the verified list'}`, plan.verified ? 'ok' : 'err');
+        if (!plan.verified) dlg.querySelector('.bp-note').textContent = 'This firmware file is not one DrunkControl knows. Flash it only if it comes straight from DrunkDeer.';
+        setMain(plan.verified ? `Flash ${plan.folder}` : 'Flash anyway', () => recoverFlash(plan));
+      } catch (err) { log('Error: ' + (err.message || err), 'err'); }
+    });
+  }
+
+  async function recoverFlash(plan) {
+    dlg.querySelector('.bp-text').textContent = `Writing ${plan.folder} v${plan.target}. Don’t unplug the keyboard or close this tab.`;
+    if (pending && pending.boot.dev.opened) await runFlash(plan, pending);
+    else await runFlash(plan);
+  }
+
+  // Keyboard interfaces (same list as lib/mini.js): DrunkDeer Win PIDs and the Mac-mode 05ac:024f.
+  const APP_FILTERS = [0x2383, 0x2386, 0x2382, 0x2384, 0x2391, 0x238f].map((pid) => ({ vendorId: 0x352d, productId: pid, usagePage: 0xff00, usage: 0 }))
+    .concat({ vendorId: 0x05ac, productId: 0x024f, usagePage: 0xff00, usage: 0 });
+
+  // Sends the "enter bootloader" command (report 4, A5 01) to a keyboard that still enumerates normally.
+  async function recoverEnterBoot() {
+    setBusy(true);
+    let dev, openedHere = false;
+    try {
+      const got = await navigator.hid.requestDevice({ filters: APP_FILTERS });
+      dev = got[0];
+      if (!dev) { log('No keyboard chosen.', 'err'); return; }
+      log(`Keyboard ${h4(dev.vendorId)}:${h4(dev.productId)} ${dev.productName || ''}`);
+      if (!dev.opened) { await dev.open(); openedHere = true; }
+      await enterBoot(dev, 4, 1);
+      log('Wait 2–3 seconds, then press Connect bootloader. If 352d:1101 doesn’t appear, the firmware didn’t accept the command.', 'ok');
+    } catch (err) {
+      log('Could not send the boot command: ' + (err.message || err), 'err');
+    } finally {
+      // The board usually drops off USB by itself; closing a gone device can throw.
+      if (dev && openedHere) { try { await dev.close(); } catch { /* ignore */ } }
+      setBusy(false);
+    }
+  }
+
+  function recoverClick(act, btn) {
+    if (act === 'rc-enter') recoverEnterBoot();
+    if (act === 'rc-folder') {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.webkitdirectory = true;
+      inp.addEventListener('change', () => { if (inp.files.length) recoverFiles(fromFolder(inp.files), false); });
+      inp.click();
+    }
+    if (act === 'rc-download') {
+      btn.disabled = true;
+      download((p) => { btn.textContent = `Downloading ${Math.round(p * 100)}%`; })
+        .then((got) => { log(`Downloaded ${got.name}, SHA-256 OK.`, 'ok'); return recoverFiles(got.files, true); })
+        .catch((err) => { log('Error: ' + (err.message || err), 'err'); if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Retry download'; } });
+    }
+  }
+
+  window.DCFlasher = { prepare, flash, recover, download, fromFolder, latestName: UPDATERS[UPDATERS.length - 1].name };
 })();

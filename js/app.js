@@ -1,5 +1,5 @@
 /*
- * DrunkDeer Control — new UI on top of the original protocol layer (lib/mini.js).
+ * DrunkControl — new UI on top of the original protocol layer (lib/mini.js).
  * mini.js provides keyboardComm (WebHID transport + packet builders) and the
  * per-model profile / colour / remap classes. This file only drives the UI.
  */
@@ -2233,6 +2233,7 @@
     const dm = $('#demo-model');
     dm.innerHTML = demoOptions(demoType(ls.get('nui.demoModel')));
     $('#btn-demo').addEventListener('click', () => startDemo(Number(dm.value)));
+    $('#btn-recover').addEventListener('click', () => { if (window.DCFlasher) window.DCFlasher.recover(); });
     $('#btn-rt').addEventListener('click', () => setSwitches(S.turbo, !S.rt));
     $('#btn-turbo').addEventListener('click', () => setSwitches(!S.turbo, S.rt));
     $('#btn-settings').addEventListener('click', () => openSettings());
@@ -2415,6 +2416,7 @@
   if (hashTab) { S.tab = hashTab[1] || 'perf'; startDemo(hashTab[2] && Number(hashTab[2])); }
   else if (!('hid' in navigator)) {
     $('#hid-warn').hidden = false;
+    $('#btn-recover').hidden = true;
   } else {
     newRealComm();
     let again = false;
