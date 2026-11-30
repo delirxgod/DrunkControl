@@ -9,7 +9,7 @@
   <link rel="icon" href="assets/keyboard-small.svg" type="image/svg+xml">
   <!-- ?v= busts the browser cache (see vercel.json): bump it with every release that changes css/ or js/. -->
   <link rel="preload" href="assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/style.css?v=1.0.0">
+  <link rel="stylesheet" href="css/style.css?v=1.1.0">
   
   <!-- Vercel Web Analytics -->
   <script>
@@ -21,23 +21,25 @@
 
   <!-- ===== Connect screen ===== -->
   <main id="connect" class="connect">
-    <div class="connect-glow" aria-hidden="true"></div>
-    <button id="btn-connect" class="connect-btn" type="button">
-      <span class="ico ico-kbd" aria-hidden="true"></span>
-      <span class="connect-label">Connect Your Keyboard</span>
-    </button>
-    <p class="connect-note">
-      This is not official web driver for DrunkDeer
-      <b>! ONLY (A75 Pro, A75, G75, G65, G60) FIRST GEN !</b>
-    </p>
-    <div class="demo-row">
+    <div class="connect-lights" aria-hidden="true"><i></i></div>
+    <div class="connect-main">
+      <button id="btn-connect" class="connect-btn" type="button">
+        <span class="ico ico-kbd" aria-hidden="true"></span>
+        <span class="connect-label">Connect Your Keyboard</span>
+      </button>
+      <p class="connect-note">
+        This is not official web driver for DrunkDeer
+        <b>(A75 Pro, A75, G75, G65, G60) FIRST GEN</b>
+      </p>
       <button id="btn-demo" class="link-btn" type="button">Demo mode</button>
-      <select id="demo-model" class="demo-select" aria-label="Demo keyboard model"></select>
+      <div id="incoming" class="incoming" hidden></div>
+      <p id="hid-warn" class="connect-warn" hidden>
+        This browser has no WebHID support. Use desktop Chrome, Edge or Opera to connect a keyboard; Demo mode works everywhere.
+      </p>
     </div>
-    <button id="btn-recover" class="recover-btn" type="button">Recovery mode</button>
-    <div id="incoming" class="incoming" hidden></div>
-    <p id="hid-warn" class="connect-warn" hidden>
-      This browser has no WebHID support. Use desktop Chrome, Edge or Opera to connect a keyboard; Demo mode works everywhere.
+    <p class="connect-recover">
+      Keyboard stuck after a firmware update?
+      <button id="btn-recover" class="recover-btn" type="button">Recovery mode</button>
     </p>
   </main>
 

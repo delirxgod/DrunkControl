@@ -2228,12 +2228,29 @@
     toast(`Imported ${parts.join(' and ')}. Pick one in the profile list to send it to the keyboard.`, 'ok');
   }
 
+  function bindConnectGlow() {
+    const btn = $('#btn-connect'), REACH = 80;
+    const still = () => document.documentElement.classList.contains('no-anim') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const rest = () => { btn.classList.remove('tracking'); btn.style.setProperty('--gx', '0px'); btn.style.setProperty('--gy', '0px'); };
+    $('#connect').addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' || still()) return;
+      const r = btn.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      if (x < -REACH || x > r.width + REACH || y < -REACH || y > r.height + REACH) { rest(); return; }
+      const cx = Math.min(Math.max(x, 0), r.width), cy = Math.min(Math.max(y, 0), r.height);
+      btn.classList.add('tracking');
+      btn.style.setProperty('--gx', `${((cx - r.width * 0.55) * 0.45).toFixed(1)}px`);
+      btn.style.setProperty('--gy', `${((cy - r.height) * 0.2).toFixed(1)}px`);
+    });
+    $('#connect').addEventListener('pointerleave', rest);
+  }
+
   function bind() {
     $('#btn-connect').addEventListener('click', connect);
-    const dm = $('#demo-model');
-    dm.innerHTML = demoOptions(demoType(ls.get('nui.demoModel')));
-    $('#btn-demo').addEventListener('click', () => startDemo(Number(dm.value)));
+    // Demo opens the last model used; it is switched in Settings › Device.
+    $('#btn-demo').addEventListener('click', () => startDemo());
     $('#btn-recover').addEventListener('click', () => { if (window.DCFlasher) window.DCFlasher.recover(); });
+    bindConnectGlow();
     $('#btn-rt').addEventListener('click', () => setSwitches(S.turbo, !S.rt));
     $('#btn-turbo').addEventListener('click', () => setSwitches(!S.turbo, S.rt));
     $('#btn-settings').addEventListener('click', () => openSettings());
@@ -2416,7 +2433,7 @@
   if (hashTab) { S.tab = hashTab[1] || 'perf'; startDemo(hashTab[2] && Number(hashTab[2])); }
   else if (!('hid' in navigator)) {
     $('#hid-warn').hidden = false;
-    $('#btn-recover').hidden = true;
+    $('.connect-recover').hidden = true;
   } else {
     newRealComm();
     let again = false;
