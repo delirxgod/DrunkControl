@@ -30,7 +30,7 @@
   --accent-bg: #432626;
   --turbo: #a0e659;
   --ap: #ffd27d;      /* actuation point value */
-  --rt: #ff6efd;      /* rapid trigger values */
+  --rt: #f88bf7;      /* rapid trigger values */
   --track-from: #6a7496;
   --ink: #1c274c;
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -325,11 +325,11 @@ body::after {
 .key .val .m { color: var(--accent); max-width: calc(var(--u) * .9); overflow: hidden; text-overflow: ellipsis; }
 .key.accent { background: var(--accent-bg); color: var(--accent); }
 .key.sel {
-  background: var(--muted); border-color: var(--muted); color: var(--panel);
+  background: #373f59; border-color: var(--muted); color: #bfc6df;
   box-shadow: 0 6px 2px rgba(0, 0, 0, .25); animation: pop .3s var(--ease);
 }
 /* selected key → values on a dark pill, full contrast */
-.key.sel .val { background: var(--bg); }
+.key.sel .val { background: none; }
 .key.sel .val .m { color: var(--accent); }
 /* value visibility on unselected keys (Settings → Interface) */
 .board[data-vals="faint"] .key:not(.sel) .val .a { color: var(--text-2); opacity: .5; }

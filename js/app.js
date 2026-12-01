@@ -9,7 +9,7 @@
   const { MODELS, DEMO_CODES } = window.DDLayouts;
   const PR = window.DDPresets;
   const LANG = 'English';
-  const DRIVER_VERSION = '1.1.0'; // version of this web driver UI
+  const DRIVER_VERSION = '1.1.1'; // version of this web driver UI
   const DRIVER_REPO = 'https://github.com/delirxgod/DrunkControl';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
