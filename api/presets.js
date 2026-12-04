@@ -17,6 +17,8 @@ const path = require('path');
 
 const MODELS = [75, 750, 751, 752, 753, 754, 755, 65, 650, 60, 82];
 const FAMILIES = ['A75', 'A75 ISO', 'G75', 'G75 JP', 'G65', 'G60'];
+// Layout family of each model (same as js/layouts.js): a preset is offered to every model of its family.
+const FAMILY_OF = { 75: 'A75', 750: 'A75', 751: 'A75 ISO', 752: 'A75 ISO', 753: 'A75 ISO', 754: 'G75', 755: 'G75 JP', 65: 'G65', 650: 'G65', 60: 'G60', 82: 'A75' };
 const MAX_LIST = 200;
 const RATE_LIMIT = 20; // publishes per IP per hour
 
@@ -109,6 +111,7 @@ function validate(b) {
   const model = Number(b.model);
   if (!MODELS.includes(model)) return 'Unknown keyboard model';
   if (!FAMILIES.includes(b.family)) return 'Unknown layout family';
+  if (FAMILY_OF[model] !== b.family) return 'Layout family does not match the keyboard model';
   if (typeof b.keys !== 'string' || !/^[A-Za-z0-9_-]+$/.test(b.keys) || b.keys.length > 600) return 'Invalid key data';
   const bytes = Buffer.from(b.keys, 'base64url');
   if (!bytes.length || bytes.length % 3 || bytes.length > 3 * 140) return 'Invalid key data';

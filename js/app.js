@@ -133,7 +133,8 @@
   }
 
   // ---------------------------------------------------------------- safety layer over mini.js
-  // mini.js is DrunkDeer's official protocol code, kept byte-for-byte unchanged. It turns whatever it
+  // mini.js is DrunkDeer's official protocol code with small local fixes (high-precision encoding, identity,
+  // storage-key typo, RT floor, LED-mode send). It turns whatever it
   // is given into raw packets without checks. Known traps:
   //  * remap pages: a key with an unknown keyType shifts every later key on that page by 5 bytes,
   //    so command/code bytes land in the "key index" slots of the keyboard's remap table;
@@ -497,14 +498,20 @@
     S.profile = names.includes(stored) ? stored : names[0];
 
     if (C()) {
+      C().m_colour_array = [];
       C().apiLoadColours();
+      // Stored modes come back as-is: a partial or damaged list would shift every mode index, so rebuild it.
+      const modes = C().apiGetAllColours(), want = (C().m_color_names || []).length;
+      const okMode = (x) => x && typeof x === 'object' && [x.bright, x.speed, x.nameIndex].every(Number.isFinite);
+      if ((want && modes.length !== want) || !modes.every(okMode)) { C().m_colour_array = []; C().colourInitialize(); }
       const m = Number(ls.get('nui.light.' + C().storage_prefix));
       S.light.mode = Number.isFinite(m) && m < C().apiGetAllColours().length ? m : 0;
       if (isCustomMode(S.light.mode)) loadPaint();
     }
     if (R()) {
       R().remapLoadProfile(LANG);
-      S.remap.name = R().remapGetProfileNames()[0];
+      const active = R().remapGetProfiles().find((x) => x.storageName === (readActiveRemap() || {}).name);
+      S.remap.name = active ? active.showName : R().remapGetProfileNames()[0];
       S.remap.dirty = false;
     }
     S.turbo = Boolean(c.turbovalue);
@@ -832,7 +839,8 @@
       const key = e.target.closest('.key');
       if (key && S.sel.has(+key.dataset.i) !== drag.add) { setSelected(+key.dataset.i, drag.add); selectionChanged(); }
     });
-    window.addEventListener('pointerup', () => { drag = null; });
+    // A drag released outside the board fires no click there: clear the flag so the next tap is not eaten.
+    window.addEventListener('pointerup', (e) => { drag = null; if (!board.contains(e.target)) mouseHandled = false; });
     board.addEventListener('click', (e) => {
       const key = e.target.closest('.key');
       if (mouseHandled) { mouseHandled = false; return; }
@@ -985,6 +993,8 @@
   const RT_MAX = () => (isHP() ? 2.0 : 3.6);
   const HP_WARN = 0.15; // official driver: below this Kun switches are needed in high-precision mode
   const snap = (v) => { const s = mmStep(); return Math.round(Math.round(v / s) * s * 100) / 100; };
+  // Smallest Rapid Trigger value the slider offers: one step, so a 0.1 mm grid stays on 0.1…2.0 in HP mode.
+  const RT_LO = () => (isHP() ? mmStep() : RT_MIN);
 
   // Last line of defence before key settings reach the keyboard. mini.js clamps the ranges but
   // turns NaN into 0 mm actuation (a key that is always pressed), so broken values from storage,
@@ -1013,7 +1023,14 @@
   const RTX_MAX_LW = 5;
   const rtpDefault = () => ({ rdt_rtpSettings: [], rdt_watch_change: false, lw_temp_list: [], lw_rtpSettings: [], lw_watch_change: false, rtp_model: '', rdt_open: false, lw_open: false });
   const rtxSupported = () => Boolean(S.comm && S.comm.get_show_rdp && S.comm.get_show_rdp() && R());
-  const rtpOf = (pf) => (pf.rtp && typeof pf.rtp === 'object' ? pf.rtp : (pf.rtp = rtpDefault()));
+  // Stored/imported profiles may carry a damaged rtp: keep only well-formed pairs.
+  const rtpPairs = (list) => (Array.isArray(list) ? list.filter((x) => x && Number.isInteger(x.mainKey?.value) && Number.isInteger(x.triggerKey?.value)) : []);
+  function rtpOf(pf) {
+    if (!pf.rtp || typeof pf.rtp !== 'object') pf.rtp = rtpDefault();
+    pf.rtp.rdt_rtpSettings = rtpPairs(pf.rtp.rdt_rtpSettings);
+    pf.rtp.lw_rtpSettings = rtpPairs(pf.rtp.lw_rtpSettings);
+    return pf.rtp;
+  }
   const rtxMode = (rtp) => (rtp.rdt_open ? 'rdt' : rtp.lw_open ? 'lw' : 'off');
   const KEY_GLYPH = { '@up': '↑', '@down': '↓', '@left': '←', '@right': '→' };
   function modelKeys() {
@@ -1056,13 +1073,32 @@
   }
 
   // Send the active mode (or "off") to the keyboard. Like the official driver, only while Rapid Trigger is on.
+  // Snapshot of the base layer last sent to the keyboard, with its profile's storage name (survives renames).
+  // Kept separately, so deleting, renaming or editing (unsaved) that profile can't change what RTP builds on.
+  const remapActiveKey = () => 'nui.remapActive.' + R().storage_prefix;
+  const okLayer = (l) => Array.isArray(l) && l.length >= REMAP_KEYS && l.every((k) => k && typeof k === 'object');
+  function readActiveRemap() {
+    let a = null;
+    try { a = JSON.parse(ls.get(remapActiveKey()) || 'null'); } catch { a = null; }
+    return a && typeof a === 'object' ? a : null;
+  }
+  // Base layer as the keyboard has it. Sessions before this fix recorded none: use the first profile's saved copy.
+  function savedRemapLayer() {
+    const a = readActiveRemap();
+    if (a && okLayer(a.layer)) return a.layer;
+    const first = R().remapGetProfiles()[0];
+    let p = null;
+    try { p = first ? JSON.parse(ls.get(first.storageName) || 'null') : null; } catch { p = null; }
+    return p && okLayer(p.keyCodeDefault) ? p.keyCodeDefault : null;
+  }
+
   function applyRtp() {
     if (!rtxSupported() || !S.rt) return false;
-    const pf = prof(), remap = R().remapGetProfileByName(S.remap.name);
-    if (!pf || !remap) return false;
+    const pf = prof(), base = savedRemapLayer();
+    if (!pf || !base) return false;
     const rtp = rtpOf(pf);
     const groups = rtp.rdt_open ? rtp.rdt_rtpSettings : rtp.lw_open ? rtp.lw_rtpSettings : [];
-    const { first, settings } = rtpParams(remap.keyCodeDefault, groups);
+    const { first, settings } = rtpParams(base, groups);
     return S.comm.rtpSaveToKeyborard(first, settings, rtp, S.turbo) !== false;
   }
 
@@ -1202,8 +1238,8 @@
             <span id="save-state" class="save-state"></span>
           </div>
           <div class="sliders3">
-            ${slCard('ds', 'Rapid Trigger', 'press sensitivity', 'rt', isHP() ? 0.01 : RT_MIN, RT_MAX(), true)}
-            ${slCard('us', 'RT release', 'release sensitivity', 'rt', isHP() ? 0.01 : RT_MIN, RT_MAX(), true)}
+            ${slCard('ds', 'Rapid Trigger', 'press sensitivity', 'rt', RT_LO(), RT_MAX(), true)}
+            ${slCard('us', 'RT release', 'release sensitivity', 'rt', RT_LO(), RT_MAX(), true)}
           </div>
         </div>
       </div>`;
@@ -1218,7 +1254,7 @@
     const first = sel.length ? pf.keys_array[sel[0]] : null;
     const fields = { ap: 'action_point', ds: 'downstroke', us: 'upstroke' };
     for (const [k, f] of Object.entries(fields)) {
-      const v = first ? (k === 'ap' ? first[f] : Math.max(isHP() ? 0.01 : 0.1, first[f])) : (k === 'ap' ? Math.min(2, AP_MAX()) : 0.5);
+      const v = first ? (k === 'ap' ? first[f] : Math.max(RT_LO(), first[f])) : (k === 'ap' ? Math.min(2, AP_MAX()) : 0.5);
       const mixed = first && sel.some((i) => Math.abs(pf.keys_array[i][f] - first[f]) > 0.001);
       const el = $('#v-' + k);
       el.classList.toggle('none', !first);
@@ -1268,7 +1304,11 @@
     const p = P();
     switch (act) {
       case 'p-new': { const it = p.apiProfileCreateNew(LANG); selectProfile(it.showname); scheduleSave(); break; }
-      case 'p-dup': { const it = p.apiProfileDuplicate(LANG, S.profile); selectProfile(it.showname); toast('Profile duplicated', 'ok'); break; }
+      case 'p-dup': {
+        const it = p.apiProfileDuplicate(LANG, S.profile);
+        // mini.js copies `rtp` by reference: give the copy its own, or editing one changes both.
+        if (it && it.rtp && typeof it.rtp === 'object') { it.rtp = JSON.parse(JSON.stringify(it.rtp)); p.writeProfileToStorage(it); }
+        selectProfile(it.showname); toast('Profile duplicated', 'ok'); break; }
       case 'p-rename': {
         const n = await ask('Rename profile', S.profile);
         if (!n || n === S.profile) return;
@@ -1291,8 +1331,11 @@
   }
 
   // ---- Lighting
+  // G65 Lite has no Turbo-light / Custom-light modes: its last two effects are ordinary ones, and mini.js
+  // sends no per-key colour packets for it.
+  const hasCustomLight = () => Boolean(C()) && S.type !== 650;
   function isCustomMode(idx) {
-    if (!C()) return false;
+    if (!hasCustomLight()) return false;
     const n = C().apiGetAllColours().length;
     return idx === n - 1 || idx === n - 2;
   }
@@ -1320,12 +1363,13 @@
   // Paint to share: the one on screen if a custom mode is open, else the stored "Custom light" paint.
   function sharePaint() {
     if (!C()) return new Map();
+    if (!hasCustomLight()) return new Map();
     return isCustomMode(S.light.mode) ? new Map(S.light.paint) : readPaint(customModeIndex());
   }
   // Switch the keyboard to "Custom light" and send a preset's colours.
   function applyPresetColors(p) {
-    if (!C() || !p.colors) return false;
-    if (S.customDisabled && S.type !== 650) { toast('Key colours need a newer firmware - update it in Settings → Firmware.', 'err'); return false; }
+    if (!hasCustomLight() || !p.colors) return false;
+    if (S.customDisabled) { toast('Key colours need a newer firmware - update it in Settings → Firmware.', 'err'); return false; }
     const map = p._colors || PR.decodeColors(p.colors);
     const keys = new Set(uniqueIndices());
     const idx = customModeIndex();
@@ -1343,7 +1387,7 @@
     const m = C().getModeByIndex(S.light.mode) || modes[0];
     const custom = isCustomMode(S.light.mode);
     const rgbs = C().getRGBvalues();
-    const lockCustom = S.customDisabled && S.type !== 650;
+    const lockCustom = S.customDisabled;
     const modeChips = names.map((n, i) => {
       const dis = lockCustom && isCustomMode(i);
       return `<button class="chip" type="button" data-mode="${i}" aria-pressed="${i === S.light.mode}" ${dis ? 'disabled title="Requires newer firmware"' : ''}>${esc(n)}</button>`;
@@ -1414,14 +1458,14 @@
 
   function chooseLightMode(i) {
     const wasCustom = isCustomMode(S.light.mode);
-    if (i === turboLightIndex()) rememberLight(S.light.mode); // what to return to when Turbo goes off
+    if (hasCustomLight() && i === turboLightIndex()) rememberLight(S.light.mode); // what to return to when Turbo goes off
     S.light.mode = i;
     if (isCustomMode(i)) {
       const wantTurbo = customTurboFlag(i) === 1;
       if (S.turbo !== wantTurbo) setSwitches(wantTurbo, S.rt);
       loadPaint();
     } else {
-      if (S.turbo) setSwitches(false, S.rt);
+      if (S.turbo && hasCustomLight()) setSwitches(false, S.rt);
       if (wasCustom) S.sel.clear();
     }
     applyLightMode();
@@ -1483,6 +1527,8 @@
         r.remapResetAllKeys(S.remap.name); markRemapDirty(); paintKeys(); return;
       case 'r-save': {
         const ok = r.remapSaveToKeyboard(S.remap.name);
+        const saved = ok && r.remapGetProfileByName(S.remap.name);
+        if (saved) ls.set(remapActiveKey(), JSON.stringify({ name: saved.storageName, layer: saved.keyCodeDefault }));
         if (ok) applyRtp(); // base-layer remap upload wipes the Dual-Trigger / Last Win key marks
         S.remap.dirty = !ok;
         updateRemapInfo();
@@ -1622,7 +1668,7 @@
       <div class="toolbar">
         <button class="btn primary" type="button" data-act="pr-apply">Apply to “${esc(S.profile)}”</button>
         <button class="btn" type="button" data-act="pr-new">Save as new profile</button>
-        ${p._colors.size && C() ? '<button class="btn" type="button" data-act="pr-colors" title="Only the key lighting, key settings stay as they are">Apply colours only</button>' : ''}
+        ${p._colors.size && hasCustomLight() ? '<button class="btn" type="button" data-act="pr-colors" title="Only the key lighting, key settings stay as they are">Apply colours only</button>' : ''}
         <button class="btn icon" type="button" data-act="pr-link" title="Copy share link" aria-label="Copy share link"><span class="ico ico-share" aria-hidden="true"></span></button>
         ${mine ? '<button class="btn danger" type="button" data-act="pr-del">Unpublish</button>' : ''}
       </div>`;
@@ -1651,7 +1697,7 @@
   async function presetAction(act) {
     const p = previewPreset();
     if (!p) return;
-    const lightsField = () => (p._colors.size && C()
+    const lightsField = () => (p._colors.size && hasCustomLight()
       ? [{ id: 'lights', label: `Also apply key colours (${p._colors.size} keys, switches lighting to Custom light)`, type: 'checkbox', value: true }]
       : []);
     if (act === 'pr-apply') {
@@ -1838,8 +1884,9 @@
 
   // Newest updater in the archive.
   function latestUpdater() {
-    const ups = (fwState.files || FW_KNOWN).map(parseFw).filter((f) => f.kind === 'updater');
-    return ups.sort((a, b) => (a.sort < b.sort ? 1 : a.sort > b.sort ? -1 : 0))[0];
+    const newest = (list) => list.map(parseFw).filter((f) => f.kind === 'updater').sort((a, b) => (a.sort < b.sort ? 1 : a.sort > b.sort ? -1 : 0))[0];
+    // A fetched list without any updater must not leave Settings → Firmware without one.
+    return newest(fwState.files || []) || newest(FW_KNOWN);
   }
   const MANUAL_URL = 'https://drunkdeer.com/pages/user-manual-select';
 
@@ -2303,7 +2350,7 @@
         const kind = { 's-ap': 0, 's-ds': 1, 's-us': 2 }[t.id];
         const pf = prof();
         const sel = [...S.sel].filter((i) => pf && pf.keys_array[i]);
-        const v = snap(+t.value);
+        const v = clamp(snap(+t.value), +t.min, +t.max);
         if (!sel.length || !Number.isFinite(v)) return;
         P().apiProfileChangeBySlider(kind, S.profile, sel, v);
         updatePerf();
